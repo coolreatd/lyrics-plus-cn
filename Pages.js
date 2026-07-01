@@ -27,11 +27,12 @@ const CreditFooter = react.memo(({ provider, copyright, action }) => {
 	);
 });
 
-const IdlingIndicator = ({ isActive, progress, delay, className = "", style = {} }) => {
+const IdlingIndicator = ({ isActive, progress, delay, className = "", style = {}, innerRef = null }) => {
 	return react.createElement(
 		"div",
 		{
 			className: `lyrics-idling-indicator ${isActive === false ? "lyrics-idling-indicator-hidden" : ""} ${className}`.trim(),
+			ref: innerRef,
 			style: {
 				"--indicator-delay": `${delay}ms`,
 				...style,
@@ -355,14 +356,66 @@ function isInViewport(element) {
 	);
 }
 
-const SyncedExpandedLyricsPage = react.memo(({ lyrics, provider, copyright, isKara, translationButton }) => {
-	const [position, setPosition] = useState(() => Spicetify.Player.getProgress() + CONFIG.visual["global-delay"] + CONFIG.visual.delay);
+const SyncedExpandedLyricsPage = react.memo(({ trackUri, lyrics, provider, copyright, isKara, translationButton }) => {
+	const getPlayerPosition = () => Spicetify.Player.getProgress() + CONFIG.visual["global-delay"] + CONFIG.visual.delay;
+	const [position, setPosition] = useState(getPlayerPosition);
 	const activeLineRef = useRef(null);
 	const pageRef = useRef(null);
+	const lastPositionRef = useRef(position);
+	const forceScrollRef = useRef(false);
+	const positionTrackUriRef = useRef(trackUri);
+	const lyricsTrackUriRef = useRef(trackUri);
+	const resetTopRef = useRef(false);
+	const [scrollAnchor, setScrollAnchor] = useState(0);
+
+	const resetPageScrollToTop = () => {
+		const resetScroll = () => {
+			const scrollTargets = new Set([document.scrollingElement].filter(Boolean));
+			// Spotify 滚动容器类名会随版本变化，从歌词页向上找真实可滚动祖先更可靠。
+			let target = pageRef.current;
+			while (target && target !== document.body.parentElement) {
+				if (target.scrollHeight > target.clientHeight || target.scrollTop) {
+					scrollTargets.add(target);
+				}
+				target = target.parentElement;
+			}
+			document
+				.querySelectorAll(
+					".Root__main-view .os-viewport, .Root__main-view [data-overlayscrollbars-viewport], .Root__main-view .main-view-container__scroll-node, .lyrics-lyricsContainer-LyricsContainer"
+				)
+				.forEach((target) => scrollTargets.add(target));
+			scrollTargets.forEach((target) => {
+				target.scrollTo?.({ top: 0, left: 0, behavior: "auto" });
+				target.scrollTo?.(0, 0);
+				target.scrollTop = 0;
+			});
+		};
+
+		// 新歌渲染和 Spotify 主滚动容器更新不同步，多次归顶避免沿用上一首歌的滚动条位置。
+		resetScroll();
+		requestAnimationFrame(resetScroll);
+		setTimeout(resetScroll, 80);
+		setTimeout(resetScroll, 240);
+		setTimeout(resetScroll, 600);
+		setTimeout(resetScroll, 1200);
+	};
 
 	useTrackPosition(() => {
 		if (!Spicetify.Player.data.is_paused) {
-			setPosition(Spicetify.Player.getProgress() + CONFIG.visual["global-delay"] + CONFIG.visual.delay);
+			const nextPosition = getPlayerPosition();
+			if (positionTrackUriRef.current !== trackUri) {
+				positionTrackUriRef.current = trackUri;
+				lastPositionRef.current = nextPosition;
+				setPosition(nextPosition);
+				return;
+			}
+			// 拖动进度条或自动切歌会让播放时间大跳变，此时要强制拉回当前歌词行。
+			if (Math.abs(nextPosition - lastPositionRef.current) > 1800) {
+				forceScrollRef.current = true;
+				setScrollAnchor((value) => value + 1);
+			}
+			lastPositionRef.current = nextPosition;
+			setPosition(nextPosition);
 		}
 	});
 
@@ -370,10 +423,20 @@ const SyncedExpandedLyricsPage = react.memo(({ lyrics, provider, copyright, isKa
 
 	const initialScroll = useRef(true);
 
-	// Reset scroll state when lyrics change
+	// 歌词内容或歌曲切换时先按新歌开头定位，避免沿用上一首歌点击进度条后的播放时间。
 	useEffect(() => {
 		initialScroll.current = true;
-	}, [lyrics]);
+		forceScrollRef.current = true;
+		setScrollAnchor((value) => value + 1);
+		// 播放进度 tick 可能先于歌词渲染 effect 更新，歌词切换判断必须使用独立 ref。
+		const isNewTrack = lyricsTrackUriRef.current !== trackUri;
+		lyricsTrackUriRef.current = trackUri;
+		positionTrackUriRef.current = trackUri;
+		const nextPosition = isNewTrack ? 0 : getPlayerPosition();
+		resetTopRef.current = isNewTrack;
+		lastPositionRef.current = nextPosition;
+		setPosition(nextPosition);
+	}, [lyrics, trackUri]);
 
 	const lyricsId = lyrics[0].text;
 
@@ -392,9 +455,17 @@ const SyncedExpandedLyricsPage = react.memo(({ lyrics, provider, copyright, isKa
 	}
 
 	useEffect(() => {
-		if (activeLineRef.current && (initialScroll.current || isInViewport(activeLineRef.current))) {
-			// Ignore focus on the first "empty" idling indicator if it's during initial load
-			if (initialScroll.current && activeLineIndex === 0) {
+		if (resetTopRef.current) {
+			resetPageScrollToTop();
+			initialScroll.current = false;
+			forceScrollRef.current = false;
+			resetTopRef.current = false;
+			return;
+		}
+
+		if (activeLineRef.current && (initialScroll.current || forceScrollRef.current || isInViewport(activeLineRef.current))) {
+			// 普通首屏加载时跳过很短的前奏占位；切歌和拖进度条的强制定位不跳过。
+			if (initialScroll.current && !forceScrollRef.current && activeLineIndex === 0) {
 				const nextStart = findNextLineStartTime(padded, 0);
 				// If the intro is very short (e.g. less than 300ms), don't focus it
 				if (nextStart && nextStart - position < 300) {
@@ -409,8 +480,10 @@ const SyncedExpandedLyricsPage = react.memo(({ lyrics, provider, copyright, isKa
 				inline: "nearest",
 			});
 			initialScroll.current = false;
+			forceScrollRef.current = false;
+			resetTopRef.current = false;
 		}
-	}, [activeLineIndex, lyricsId]);
+	}, [activeLineIndex, lyricsId, lyrics, scrollAnchor, trackUri]);
 
 	return react.createElement(
 		"div",
@@ -432,6 +505,7 @@ const SyncedExpandedLyricsPage = react.memo(({ lyrics, provider, copyright, isKa
 					progress: nextStart ? position / nextStart : 0,
 					delay: nextStart ? nextStart / 3 : 0,
 					className: "lyrics-lyricsContainer-LyricsLine lyrics-lyricsContainer-LyricsLine-active",
+					innerRef: activeLineIndex === 0 ? activeLineRef : null,
 					style: { "--position-index": 0, "--animation-index": 1 },
 				});
 			}

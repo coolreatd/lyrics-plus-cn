@@ -140,7 +140,12 @@ class LyricsContainer extends react.Component {
 			currentLyrics: null,
 			neteaseTranslation: null,
 			qqTranslation: null,
+			sourceResults: [],
+			selectedSourceId: "",
 			uri: "",
+			loadingHint: "",
+			loadingMessage: "",
+			loadingTrackTitle: "",
 			provider: "",
 			colors: {
 				background: "",
@@ -228,7 +233,7 @@ class LyricsContainer extends react.Component {
 		});
 	}
 
-		async tryServices(trackInfo, mode = -1) {
+		async tryServices(trackInfo, mode = -1, preferredSource = "") {
 			const currentMode = CONFIG.modes[mode] || "";
 			let finalData = { ...emptyState, uri: trackInfo.uri };
 			console.debug("[Lyrics Plus] tryServices start", {
@@ -296,22 +301,34 @@ class LyricsContainer extends react.Component {
 					return null;
 				}
 			};
+			const buildResult = (result, candidates) => ({
+				...result,
+				sourceResults: candidates.map(({ id, data }) => ({ id, data })),
+				selectedSourceId: candidates.find(({ data }) => data.provider === result.provider)?.id || preferredSource,
+			});
+
+			if (preferredSource) {
+				const result = await fetchSource(preferredSource);
+				return result ? buildResult(result.data, [result]) : finalData;
+			}
 
 			if (mode === -1) {
 				const primaryResults = await Promise.all([fetchSource("netease"), fetchSource("qq")]);
 				const candidates = primaryResults.filter(Boolean);
 				if (candidates.length) {
 					candidates.sort((a, b) => scoreData(b.data, b.id) - scoreData(a.data, a.id));
-					return mergePrimaryTranslations({ ...candidates[0].data }, candidates.slice(1));
+					return buildResult(mergePrimaryTranslations({ ...candidates[0].data }, candidates.slice(1)), candidates);
 				}
 
 				const lrclibResult = await fetchSource("lrclib");
-				return lrclibResult?.data || finalData;
+				return lrclibResult ? buildResult(lrclibResult.data, [lrclibResult]) : finalData;
 			}
 
+			const candidates = [];
 			for (const id of ["netease", "qq", "lrclib"]) {
 				const result = await fetchSource(id);
 				if (!result) continue;
+				candidates.push(result);
 				const data = result.data;
 				for (const key in data) {
 					if (!finalData[key]) {
@@ -319,7 +336,7 @@ class LyricsContainer extends react.Component {
 					}
 				}
 				if (hasRequestedMode(data)) {
-					return finalData;
+					return buildResult(finalData, candidates);
 				}
 			}
 
@@ -334,6 +351,9 @@ class LyricsContainer extends react.Component {
 		}
 
 		let isCached = this.lyricsSaved(info.uri);
+		const isTrackChange = info.uri !== this.state.uri;
+		const localLyrics = refresh ? null : this.getLocalLyrics(info.uri);
+		const localLyricsMatchesMode = localLyrics && (mode === -1 || Boolean(localLyrics[CONFIG.modes?.[mode]]));
 
 		if (CONFIG.visual.colorful) {
 			this.fetchColors(info.uri);
@@ -344,19 +364,31 @@ class LyricsContainer extends react.Component {
 
 		let tempState;
 		// if lyrics are cached
-		if ((mode === -1 && CACHE[info.uri]) || CACHE[info.uri]?.[CONFIG.modes?.[mode]]) {
+		if (localLyricsMatchesMode) {
+			tempState = { ...emptyState, uri: info.uri, provider: "local", selectedSourceId: "local", ...localLyrics, isCached: true, isLoading: false };
+			CACHE[info.uri] = tempState;
+		} else if ((mode === -1 && CACHE[info.uri]) || CACHE[info.uri]?.[CONFIG.modes?.[mode]]) {
 			tempState = { ...emptyState, ...CACHE[info.uri], isCached };
 			if (CACHE[info.uri]?.mode) {
 				this.state.explicitMode = CACHE[info.uri]?.mode;
 				tempState = { ...tempState, mode: CACHE[info.uri]?.mode };
 			}
 		} else {
-			this.setState({ ...emptyState, isLoading: true, isCached: false });
+			this.setState({
+				...emptyState,
+				uri: info.uri,
+				isLoading: true,
+				isCached: false,
+				loadingHint: "正在从多个歌词源里挑一份更合适的歌词",
+				loadingMessage: `正在搜索《${info.title} - ${info.artist}》歌词`,
+				loadingTrackTitle: `${info.title} - ${info.artist}`,
+			}, () => this.resetLyricsScrollToTop());
 
 			const resp = await this.tryServices(info, mode);
 			if (resp.provider) {
 				// Cache lyrics
 				CACHE[resp.uri] = resp;
+				isCached = this.saveLocalLyrics(resp.uri, resp);
 			}
 
 			// This True when the user presses the Cache Lyrics button and saves it to localStorage.
@@ -365,7 +397,7 @@ class LyricsContainer extends react.Component {
 			// In case user skips tracks too fast and multiple callbacks
 			// set wrong lyrics to current track.
 			if (resp.uri === this.currentTrackUri) {
-				tempState = { ...emptyState, ...resp, isLoading: false, isCached };
+				tempState = { ...emptyState, ...resp, isLoading: false, isCached, loadingHint: "", loadingMessage: "", loadingTrackTitle: "" };
 			} else {
 				return;
 			}
@@ -392,7 +424,7 @@ class LyricsContainer extends react.Component {
 		this.lyricsSource(tempState, finalMode);
 
 		// if song changed one time
-		if (tempState.uri !== this.state.uri || refresh) {
+		if (isTrackChange || refresh) {
 			const defaultLanguage = Utils.detectLanguage(this.state.currentLyrics);
 
 			// reset and apply
@@ -402,7 +434,8 @@ class LyricsContainer extends react.Component {
 					qqTranslation: null,
 					...tempState,
 					language: defaultLanguage,
-				}
+				},
+				() => this.resetLyricsScrollToTop()
 			);
 			return;
 		}
@@ -416,6 +449,91 @@ class LyricsContainer extends react.Component {
 		const lyrics = lyricsState[CONFIG.modes[mode]];
 		const translationSource = CONFIG.visual["translate:translated-lyrics-source"];
 		this.state.currentLyrics = lyricsState[translationSource] ?? lyrics;
+	}
+
+	switchLyricsSource(sourceId) {
+		if (!sourceId || sourceId === this.state.selectedSourceId) return;
+		const sourceLabel = this.getProviderLabel(sourceId);
+		const sourceResult = this.state.sourceResults?.find((item) => item.id === sourceId);
+		if (sourceResult?.data) {
+			const nextState = { ...emptyState, ...sourceResult.data, selectedSourceId: sourceId, sourceResults: this.state.sourceResults, isCached: true };
+			CACHE[this.currentTrackUri] = nextState;
+			this.saveLocalLyrics(this.currentTrackUri, nextState);
+			this.setState(nextState);
+			return;
+		}
+
+		const track = Spicetify.Player.data.item;
+		const info = this.infoFromTrack(track);
+		if (!info) return;
+		this.setState({
+			isLoading: true,
+			loadingHint: `${sourceLabel} 请求可能需要一点时间`,
+			loadingMessage: `正在切换到${sourceLabel}歌词源`,
+			loadingTrackTitle: `${info.title} - ${info.artist}`,
+		});
+		this.tryServices(info, this.state.mode, sourceId).then((resp) => {
+			if (resp.uri !== this.currentTrackUri || !resp.provider) {
+				this.setState({ isLoading: false, loadingHint: "", loadingMessage: "", loadingTrackTitle: "" });
+				Spicetify.showNotification(`${sourceLabel} 没有找到这首歌的歌词，或请求失败`, true, 3000);
+				return;
+			}
+			const sourceResults = [...(this.state.sourceResults || []).filter((item) => item.id !== sourceId), ...(resp.sourceResults || [])];
+			const nextState = { ...emptyState, ...resp, sourceResults, selectedSourceId: sourceId, isLoading: false, isCached: true, loadingHint: "", loadingMessage: "", loadingTrackTitle: "" };
+			CACHE[resp.uri] = nextState;
+			this.saveLocalLyrics(resp.uri, nextState);
+			this.setState(nextState);
+		}).catch((error) => {
+			console.error("[Lyrics Plus] switch source failed", { sourceId, error });
+			this.setState({ isLoading: false, loadingHint: "", loadingMessage: "", loadingTrackTitle: "" });
+			Spicetify.showNotification(`${sourceLabel} 请求失败，稍后再试`, true, 3000);
+		});
+	}
+
+	buildCachedLyrics(lyricsState) {
+		const { karaoke, synced, unsynced, neteaseTranslation, qqTranslation, provider, copyright, sourceResults, selectedSourceId } = lyricsState;
+		return { karaoke, synced, unsynced, neteaseTranslation, qqTranslation, provider, copyright, sourceResults, selectedSourceId };
+	}
+
+	getProviderLabel(sourceId) {
+		return (typeof PROVIDER_LABELS !== "undefined" && PROVIDER_LABELS[sourceId]) || sourceId;
+	}
+
+	renderLoadLocalLyricsButton(className = "lyrics-config-button", label = null) {
+		return react.createElement(
+			Spicetify.ReactComponent.TooltipWrapper,
+			{
+				label: "Load lyrics from file",
+			},
+			react.createElement(
+				"button",
+				{
+					className,
+					onClick: () => {
+						document.getElementById("lyrics-file-input").click();
+					},
+				},
+				label,
+				react.createElement("input", {
+					type: "file",
+					id: "lyrics-file-input",
+					accept: ".lrc,.txt",
+					onChange: this.processLyricsFromFile.bind(this),
+					style: {
+						display: "none",
+					},
+				}),
+				react.createElement("svg", {
+					width: 16,
+					height: 16,
+					viewBox: "0 0 16 16",
+					fill: "currentColor",
+					dangerouslySetInnerHTML: {
+						__html: Spicetify.SVGIcons["plus-alt"],
+					},
+				})
+			)
+		);
 	}
 
 	getChineseTranslationSource(lyricsState) {
@@ -460,24 +578,53 @@ class LyricsContainer extends react.Component {
 		CONFIG.visual.delay = Number(localStorage.getItem(`lyrics-delay:${Spicetify.Player.data.item.uri}`)) || 0;
 	}
 
+	cacheLocalLyrics(uri, lyrics) {
+		try {
+			const localLyrics = JSON.parse(localStorage.getItem(`${APP_NAME}:local-lyrics`)) || {};
+			localLyrics[uri] = this.buildCachedLyrics(lyrics);
+			localStorage.setItem(`${APP_NAME}:local-lyrics`, JSON.stringify(localLyrics));
+			return true;
+		} catch (error) {
+			console.warn("[Lyrics Plus] failed to cache lyrics locally", error);
+			return false;
+		}
+	}
+
 	saveLocalLyrics(uri, lyrics) {
-		const localLyrics = JSON.parse(localStorage.getItem(`${APP_NAME}:local-lyrics`)) || {};
-		localLyrics[uri] = lyrics;
-		localStorage.setItem(`${APP_NAME}:local-lyrics`, JSON.stringify(localLyrics));
-		this.setState({ isCached: true });
+		const cached = this.cacheLocalLyrics(uri, lyrics);
+		this.setState({ isCached: cached });
+		return cached;
+	}
+
+	getLocalLyrics(uri) {
+		try {
+			const localLyrics = JSON.parse(localStorage.getItem(`${APP_NAME}:local-lyrics`)) || {};
+			return localLyrics[uri] || null;
+		} catch (error) {
+			console.warn("[Lyrics Plus] failed to read local lyrics cache", error);
+			return null;
+		}
 	}
 
 	deleteLocalLyrics(uri) {
-		const localLyrics = JSON.parse(localStorage.getItem(`${APP_NAME}:local-lyrics`)) || {};
-		delete localLyrics[uri];
-		localStorage.setItem(`${APP_NAME}:local-lyrics`, JSON.stringify(localLyrics));
-		console.log(localLyrics);
+		try {
+			const localLyrics = JSON.parse(localStorage.getItem(`${APP_NAME}:local-lyrics`)) || {};
+			delete localLyrics[uri];
+			localStorage.setItem(`${APP_NAME}:local-lyrics`, JSON.stringify(localLyrics));
+		} catch (error) {
+			console.warn("[Lyrics Plus] failed to delete local lyrics cache", error);
+		}
 		this.setState({ isCached: false });
 	}
 
 	lyricsSaved(uri) {
-		const localLyrics = JSON.parse(localStorage.getItem(`${APP_NAME}:local-lyrics`)) || {};
-		return !!localLyrics[uri];
+		try {
+			const localLyrics = JSON.parse(localStorage.getItem(`${APP_NAME}:local-lyrics`)) || {};
+			return !!localLyrics[uri];
+		} catch (error) {
+			console.warn("[Lyrics Plus] failed to check local lyrics cache", error);
+			return false;
+		}
 	}
 
 	processLyricsFromFile(event) {
@@ -528,12 +675,56 @@ class LyricsContainer extends react.Component {
 		}
 	}
 
+	resetLyricsScrollToTop() {
+		const resetScroll = () => {
+			const scrollTargets = new Set([this.viewPort, document.scrollingElement].filter(Boolean));
+			// Spotify 不同版本的真实滚动节点会变化，从歌词节点向上收集可滚动祖先更稳。
+			const addScrollableAncestors = (element) => {
+				let target = element;
+				while (target && target !== document.body.parentElement) {
+					if (target.scrollHeight > target.clientHeight || target.scrollTop) {
+						scrollTargets.add(target);
+					}
+					target = target.parentElement;
+				}
+			};
+			document
+				.querySelectorAll(
+					[
+						".lyrics-lyricsContainer-LyricsContainer",
+						".lyrics-lyricsContainer-UnsyncedLyricsPage",
+						".Root__main-view .os-viewport",
+						".Root__main-view [data-overlayscrollbars-viewport]",
+						".Root__main-view .main-view-container__scroll-node",
+						"#lyrics-fullscreen-container",
+					].join(", ")
+				)
+				.forEach((target) => {
+					scrollTargets.add(target);
+					addScrollableAncestors(target);
+				});
+			scrollTargets.forEach((target) => {
+				target.scrollTo?.({ top: 0, left: 0, behavior: "auto" });
+				target.scrollTo?.(0, 0);
+				target.scrollTop = 0;
+			});
+		};
+
+		// 切歌时歌词内容会异步落地，多次重置覆盖 Spotify 滚动容器和 React 渲染的时序差。
+		resetScroll();
+		requestAnimationFrame(resetScroll);
+		setTimeout(resetScroll, 80);
+		setTimeout(resetScroll, 240);
+		setTimeout(resetScroll, 600);
+		setTimeout(resetScroll, 1200);
+	}
+
 	componentDidMount() {
 		this.onQueueChange = async ({ data: queue }) => {
 			this.state.explicitMode = this.state.lockMode;
 			this.currentTrackUri = queue.current.uri;
-			this.fetchLyrics(queue.current, this.state.explicitMode);
-			this.viewPort.scrollTo(0, 0);
+			this.resetLyricsScrollToTop();
+			this.fetchLyrics(queue.current, this.state.explicitMode).then(() => this.resetLyricsScrollToTop());
 
 			// Fetch next track
 			const nextTrack = queue.queued?.[0] || queue.nextUp?.[0];
@@ -541,12 +732,13 @@ class LyricsContainer extends react.Component {
 			// Debounce next track fetch
 			if (!nextInfo || nextInfo.uri === this.nextTrackUri) return;
 			this.nextTrackUri = nextInfo.uri;
-			this.tryServices(nextInfo, this.state.explicitMode).then((resp) => {
-				if (resp.provider) {
-					// Cache lyrics
-					CACHE[resp.uri] = resp;
-				}
-			});
+				this.tryServices(nextInfo, this.state.explicitMode).then((resp) => {
+					if (resp.provider) {
+						// Cache lyrics
+						CACHE[resp.uri] = resp;
+						this.cacheLocalLyrics(resp.uri, resp);
+					}
+				});
 		};
 
 		if (Spicetify.Player?.data?.item) {
@@ -686,6 +878,8 @@ class LyricsContainer extends react.Component {
 		}
 
 		let activeItem;
+		// 歌曲或手动刷新变化时强制重建歌词页，避免 React 复用上一首歌的滚动状态。
+		const lyricsPageKey = `${this.state.uri || this.currentTrackUri || "empty"}:${mode}:${this.reRenderLyricsPage ? "refresh" : "stable"}`;
 
 		this.lyricsSource(this.state, mode);
 		const baseLyrics = mode === KARAOKE ? this.state.synced ?? this.state.unsynced ?? this.state.karaoke : this.state[CONFIG.modes[mode]];
@@ -695,6 +889,27 @@ class LyricsContainer extends react.Component {
 		const isChineseLyrics = lang?.startsWith("zh") || friendlyLanguage === "chinese";
 		const chineseTranslationSource = this.getChineseTranslationSource(this.state);
 		const canShowChineseTranslation = !isChineseLyrics && (mode === KARAOKE || mode === SYNCED || mode === UNSYNCED);
+		const sourceOptions = CONFIG.providersOrder
+			.filter((id) => CONFIG.providers[id]?.on)
+			.map((id) => ({ key: id, value: this.getProviderLabel(id) }));
+		const selectedSource = sourceOptions.find((item) => item.key === this.state.selectedSourceId) || {
+			key: this.state.selectedSourceId || "auto",
+			value: this.state.provider ? `当前：${this.state.provider}` : "歌词源",
+		};
+		const sourceSwitcher =
+			sourceOptions.length > 1 &&
+			react.createElement(
+				"div",
+				{
+					className: "lyrics-source-switcher",
+				},
+				react.createElement(OptionsMenu, {
+					options: sourceOptions,
+					selected: selectedSource,
+					defaultValue: "歌词源",
+					onSelect: this.switchLyricsSource.bind(this),
+				})
+			);
 			const translationButton =
 				canShowChineseTranslation &&
 				react.createElement(
@@ -718,6 +933,7 @@ class LyricsContainer extends react.Component {
 				{
 					className: "lyrics-lyricsContainer-ProviderActions",
 				},
+				sourceSwitcher,
 				translationButton,
 				react.createElement(AdjustmentsMenu, { mode, hasPerformer }),
 				react.createElement(
@@ -729,7 +945,7 @@ class LyricsContainer extends react.Component {
 						"button",
 						{
 							className: "lyrics-config-button",
-							onClick: () => {
+					onClick: () => {
 								const { synced, unsynced, karaoke } = this.state;
 								if (!synced && !unsynced && !karaoke) {
 									Spicetify.showNotification("No lyrics to cache", true);
@@ -740,7 +956,7 @@ class LyricsContainer extends react.Component {
 									this.deleteLocalLyrics(this.currentTrackUri);
 									Spicetify.showNotification("Delete lyrics cache");
 								} else {
-									this.saveLocalLyrics(this.currentTrackUri, { synced, unsynced, karaoke });
+									this.saveLocalLyrics(this.currentTrackUri, { ...this.state, synced, unsynced, karaoke });
 									Spicetify.showNotification("Lyrics cached");
 								}
 							},
@@ -756,57 +972,27 @@ class LyricsContainer extends react.Component {
 						})
 					)
 				),
-				react.createElement(
-					Spicetify.ReactComponent.TooltipWrapper,
-					{
-						label: "Load lyrics from file",
-					},
-					react.createElement(
-						"button",
-						{
-							className: "lyrics-config-button",
-							onClick: () => {
-								document.getElementById("lyrics-file-input").click();
-							},
-						},
-						react.createElement("input", {
-							type: "file",
-							id: "lyrics-file-input",
-							accept: ".lrc,.txt",
-							onChange: this.processLyricsFromFile.bind(this),
-							style: {
-								display: "none",
-							},
-						}),
-						react.createElement("svg", {
-							width: 16,
-							height: 16,
-							viewBox: "0 0 16 16",
-							fill: "currentColor",
-							dangerouslySetInnerHTML: {
-								__html: Spicetify.SVGIcons["plus-alt"],
-							},
-						})
-					)
-				)
+				this.renderLoadLocalLyricsButton()
 			);
 
-		if (mode !== -1) {
-			if (mode === KARAOKE && this.state.karaoke) {
-				const showTranslatedKaraoke =
-					CONFIG.visual["translate:translated-lyrics-source"] !== "none" && this.state.currentLyrics && this.state.currentLyrics !== this.state.karaoke;
-				activeItem = react.createElement(SyncedExpandedLyricsPage, {
-					isKara: !showTranslatedKaraoke,
-					trackUri: this.state.uri,
-					lyrics: showTranslatedKaraoke ? this.state.currentLyrics : this.state.karaoke,
-					provider: this.state.provider,
-					copyright: this.state.copyright,
-					translationButton: footerActions,
-					reRenderLyricsPage: this.reRenderLyricsPage,
-				});
+			if (mode !== -1) {
+				if (mode === KARAOKE && this.state.karaoke) {
+					const showTranslatedKaraoke =
+						CONFIG.visual["translate:translated-lyrics-source"] !== "none" && this.state.currentLyrics && this.state.currentLyrics !== this.state.karaoke;
+					activeItem = react.createElement(SyncedExpandedLyricsPage, {
+						key: lyricsPageKey,
+						isKara: !showTranslatedKaraoke,
+						trackUri: this.state.uri,
+						lyrics: showTranslatedKaraoke ? this.state.currentLyrics : this.state.karaoke,
+						provider: this.state.provider,
+						copyright: this.state.copyright,
+						translationButton: footerActions,
+						reRenderLyricsPage: this.reRenderLyricsPage,
+					});
 				} else if (mode === SYNCED && this.state.synced) {
-				activeItem = react.createElement(SyncedExpandedLyricsPage, {
-					trackUri: this.state.uri,
+					activeItem = react.createElement(SyncedExpandedLyricsPage, {
+						key: lyricsPageKey,
+						trackUri: this.state.uri,
 						lyrics: this.state.currentLyrics,
 						provider: this.state.provider,
 						copyright: this.state.copyright,
@@ -814,14 +1000,15 @@ class LyricsContainer extends react.Component {
 						reRenderLyricsPage: this.reRenderLyricsPage,
 					});
 				} else if (mode === UNSYNCED && this.state.unsynced) {
-				activeItem = react.createElement(UnsyncedLyricsPage, {
-					trackUri: this.state.uri,
+					activeItem = react.createElement(UnsyncedLyricsPage, {
+						key: lyricsPageKey,
+						trackUri: this.state.uri,
 						lyrics: this.state.currentLyrics,
 						provider: this.state.provider,
 						copyright: this.state.copyright,
-					translationButton: footerActions,
-					reRenderLyricsPage: this.reRenderLyricsPage,
-				});
+						translationButton: footerActions,
+						reRenderLyricsPage: this.reRenderLyricsPage,
+					});
 			}
 		}
 
@@ -831,13 +1018,42 @@ class LyricsContainer extends react.Component {
 				{
 					className: "lyrics-lyricsContainer-LyricsUnavailablePage",
 				},
-				react.createElement(
-					"span",
-					{
-						className: "lyrics-lyricsContainer-LyricsUnavailableMessage",
-					},
-					this.state.isLoading ? LoadingIcon : "(• _ • )"
-				)
+				this.state.isLoading
+					? react.createElement(
+							"div",
+							{
+								className: "lyrics-lyricsContainer-LoadingCard",
+							},
+							react.createElement(
+								"div",
+								{ className: "lyrics-lyricsContainer-LoadingGif" },
+								react.createElement("span", null),
+								react.createElement("span", null),
+								react.createElement("span", null)
+							),
+							react.createElement(
+								"span",
+								{
+									className: "lyrics-lyricsContainer-LoadingTitle",
+								},
+								this.state.loadingMessage || `正在搜索《${this.state.loadingTrackTitle || "当前歌曲"}》歌词`
+							),
+							react.createElement("span", { className: "lyrics-lyricsContainer-LoadingHint" }, this.state.loadingHint || "正在从多个歌词源里挑一份更合适的歌词")
+						)
+					: react.createElement(
+							"div",
+							{
+								className: "lyrics-lyricsContainer-EmptyState",
+							},
+							react.createElement("span", { className: "lyrics-lyricsContainer-EmptyIcon" }, "?"),
+							react.createElement("span", { className: "lyrics-lyricsContainer-EmptyTitle" }, "未找到歌词"),
+							react.createElement(
+								"span",
+								{ className: "lyrics-lyricsContainer-EmptyHint" },
+								"当前歌曲没有匹配到可用歌词，你可以切换歌词源重试，或导入本地 LRC/TXT 文件"
+							),
+							this.renderLoadLocalLyricsButton("lyrics-local-import-button", "导入本地歌词")
+						)
 			);
 		}
 
@@ -846,6 +1062,7 @@ class LyricsContainer extends react.Component {
 		const out = react.createElement(
 			"div",
 			{
+				key: lyricsPageKey,
 				className: `lyrics-lyricsContainer-LyricsContainer${fadLyricsContainer ? " fad-enabled" : ""}`,
 				style: this.styleVariables,
 				ref: (el) => {

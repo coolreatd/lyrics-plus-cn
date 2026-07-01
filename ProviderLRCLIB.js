@@ -3,9 +3,15 @@ const ProviderLRCLIB = (() => {
 		"x-user-agent": `spicetify v${Spicetify.Config.version} (https://github.com/spicetify/cli)`,
 	};
 	async function findLyrics(info) {
-		const exact = await fetchExact(info);
+		const exact = await fetchExact(info).catch((error) => {
+			console.warn("[Lyrics Plus][LRCLIB] exact lookup failed", error);
+			return null;
+		});
 		if (exact) return exact;
-		const bestMatch = await searchBestMatch(info);
+		const bestMatch = await searchBestMatch(info).catch((error) => {
+			console.warn("[Lyrics Plus][LRCLIB] search lookup failed", error);
+			return null;
+		});
 		if (bestMatch) return bestMatch;
 		throw new Error("LRCLIB 未找到同步歌词");
 	}
@@ -19,9 +25,9 @@ const ProviderLRCLIB = (() => {
 			duration: Math.round(info.duration / 1000),
 		};
 		const url = `https://lrclib.net/api/get?${buildQuery(params)}`;
-		const response = await fetch(url, { headers: requestHeader });
-		if (response.status !== 200) return null;
-		const body = await response.json();
+		const response = await requestJson(url);
+		if (!response) return null;
+		const body = response;
 		body.score = calculateScore(info, body);
 		return hasUsableLyrics(body) ? body : null;
 	}
@@ -30,9 +36,9 @@ const ProviderLRCLIB = (() => {
 			track_name: info.title,
 			artist_name: info.artist,
 		};
-		const response = await fetch(`https://lrclib.net/api/search?${buildQuery(params)}`, { headers: requestHeader });
-		if (response.status !== 200) return null;
-		const candidates = (await response.json()).filter(hasUsableLyrics);
+		const response = await requestJson(`https://lrclib.net/api/search?${buildQuery(params)}`);
+		if (!Array.isArray(response)) return null;
+		const candidates = response.filter(hasUsableLyrics);
 		let best = null;
 
 		for (const candidate of candidates) {
@@ -43,6 +49,33 @@ const ProviderLRCLIB = (() => {
 		}
 
 		return best;
+	}
+
+	async function requestJson(url) {
+		const direct = await fetchJson(url).catch((error) => {
+			console.warn("[Lyrics Plus][LRCLIB] direct request failed", { url, error });
+			return null;
+		});
+		if (direct) return direct;
+
+		const proxyUrl = buildProxyUrl(url);
+		if (!proxyUrl || proxyUrl === url) return null;
+		return fetchJson(proxyUrl).catch((error) => {
+			console.warn("[Lyrics Plus][LRCLIB] proxy request failed", { url: proxyUrl, error });
+			return null;
+		});
+	}
+
+	async function fetchJson(url) {
+		const response = await fetch(url, { headers: requestHeader });
+		if (response.status !== 200) return null;
+		return response.json();
+	}
+
+	function buildProxyUrl(url) {
+		const template = localStorage.getItem("spicetify:corsProxyTemplate") || "https://cors-proxy.spicetify.app/{url}";
+		if (!template) return "";
+		return template.replace("{url}", encodeURIComponent(url));
 	}
 
 	// LRCLIB 的 enhancedLyrics 优先，普通 syncedLyrics 兜底。

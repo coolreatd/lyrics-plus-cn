@@ -58,7 +58,8 @@
 	display: grid;
 	grid-template-rows: 1fr;
 	position: absolute;
-	height: 100%;
+	/* 背景层要跟随歌词内容撑开，避免滚动到首屏下方露出主视图黑底。 */
+	min-height: 100%;
 	width: 100%;
 	top: 0;
 	isolation: isolate;
@@ -77,9 +78,143 @@
 	height: 100%;
 	justify-content: center;
 	padding: 20px;
+	/* 加载中和未找到提示必须压在背景层之上，否则会被背景层盖住。 */
+	position: relative;
+	z-index: 1;
 	font-size: 88px;
 	letter-spacing: 0.1em;
 	font-weight: 700;
+}
+
+.lyrics-lyricsContainer-LoadingCard {
+	align-items: center;
+	color: var(--lyrics-color-active);
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	justify-content: center;
+	text-align: center;
+}
+
+.lyrics-lyricsContainer-LoadingGif {
+	align-items: center;
+	background:
+		radial-gradient(circle at center, rgba(var(--spice-rgb-shadow), 0.35) 0 9px, transparent 10px),
+		radial-gradient(circle at center, rgba(var(--spice-rgb-text), 0.2) 0 28px, rgba(var(--spice-rgb-button), 0.68) 29px 48px, rgba(var(--spice-rgb-shadow), 0.16) 49px);
+	border-radius: 50%;
+	box-shadow: 0 18px 52px rgba(var(--spice-rgb-shadow), 0.26);
+	display: flex;
+	gap: 8px;
+	height: 108px;
+	justify-content: center;
+	position: relative;
+	width: 108px;
+}
+
+.lyrics-lyricsContainer-LoadingGif span {
+	animation: lyrics-loading-dot 1.05s ease-in-out infinite;
+	background: var(--lyrics-color-active);
+	border-radius: 50%;
+	box-shadow: 0 0 18px rgba(var(--spice-rgb-text), 0.35);
+	height: 10px;
+	width: 10px;
+}
+
+.lyrics-lyricsContainer-LoadingGif span:nth-child(2) {
+	animation-delay: 0.14s;
+}
+
+.lyrics-lyricsContainer-LoadingGif span:nth-child(3) {
+	animation-delay: 0.28s;
+}
+
+.lyrics-lyricsContainer-LoadingTitle {
+	color: var(--lyrics-color-active);
+	font-size: clamp(24px, calc(var(--lyrics-font-size) * 0.9), 38px);
+	font-weight: 900;
+	letter-spacing: 0;
+	line-height: 1.25;
+	max-width: min(760px, 80vw);
+}
+
+.lyrics-lyricsContainer-LoadingHint {
+	color: var(--lyrics-color-inactive);
+	font-size: clamp(15px, calc(var(--lyrics-font-size) * 0.48), 22px);
+	font-weight: 700;
+	letter-spacing: 0;
+	line-height: 1.4;
+}
+
+.lyrics-lyricsContainer-EmptyState {
+	align-items: center;
+	color: var(--lyrics-color-active);
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	justify-content: center;
+	text-align: center;
+}
+
+.lyrics-lyricsContainer-EmptyIcon {
+	align-items: center;
+	background: rgba(var(--spice-rgb-text), 0.1);
+	border: 1px solid rgba(var(--spice-rgb-text), 0.16);
+	border-radius: 50%;
+	color: var(--lyrics-color-active);
+	display: flex;
+	font-size: 44px;
+	font-weight: 900;
+	height: 86px;
+	justify-content: center;
+	line-height: 1;
+	width: 86px;
+}
+
+.lyrics-lyricsContainer-EmptyTitle {
+	color: var(--lyrics-color-active);
+	font-size: clamp(28px, calc(var(--lyrics-font-size) * 1), 44px);
+	font-weight: 900;
+	letter-spacing: 0;
+	line-height: 1.2;
+}
+
+.lyrics-lyricsContainer-EmptyHint {
+	color: var(--lyrics-color-inactive);
+	font-size: clamp(15px, calc(var(--lyrics-font-size) * 0.5), 22px);
+	font-weight: 700;
+	letter-spacing: 0;
+	line-height: 1.45;
+	max-width: min(680px, 78vw);
+}
+
+.lyrics-local-import-button {
+	align-items: center;
+	background-color: rgba(var(--spice-rgb-button), 0.86);
+	border: 0;
+	border-radius: 6px;
+	color: var(--spice-text);
+	cursor: pointer;
+	display: flex;
+	font-size: 15px;
+	font-weight: 900;
+	gap: 8px;
+	height: 38px;
+	justify-content: center;
+	letter-spacing: 0;
+	margin-top: 4px;
+	padding: 0 14px;
+}
+
+@keyframes lyrics-loading-dot {
+	0%,
+	100% {
+		opacity: 0.45;
+		transform: translateY(5px) scale(0.86);
+	}
+	45% {
+		opacity: 1;
+		transform: translateY(-6px) scale(1);
+	}
 }
 
 .lyrics-lyricsContainer-UnsyncedLyricsPage {
@@ -106,7 +241,6 @@
 		linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0) 34%),
 		linear-gradient(135deg, rgba(var(--spice-rgb-button), 0.28) 0%, rgba(var(--spice-rgb-button), 0) 42%),
 		linear-gradient(225deg, rgba(var(--spice-rgb-selected-row), 0.22) 0%, rgba(var(--spice-rgb-selected-row), 0) 46%),
-		linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(var(--spice-rgb-shadow), 0.45) 100%),
 		var(--lyrics-background-noise),
 		var(--lyrics-color-background);
 	grid-area: 1 / 1 / -1 / -1;
@@ -118,17 +252,20 @@
 
 .lyrics-lyricsContainer-LyricsBackground::after {
 	content: "";
-	position: absolute;
-	inset: 0;
+	display: block;
+	height: 100vh;
+	min-height: 100%;
+	position: sticky;
+	top: 0;
 	background:
-		linear-gradient(90deg, rgba(var(--spice-rgb-shadow), 0.34), transparent 22%, transparent 78%, rgba(var(--spice-rgb-shadow), 0.34)),
-		linear-gradient(180deg, rgba(var(--spice-rgb-shadow), 0.16), transparent 18%, transparent 70%, rgba(var(--spice-rgb-shadow), 0.44));
+		linear-gradient(90deg, rgba(var(--spice-rgb-shadow), 0.18), transparent 22%, transparent 78%, rgba(var(--spice-rgb-shadow), 0.18)),
+		linear-gradient(180deg, rgba(var(--spice-rgb-shadow), 0.08), transparent 18%, transparent 74%, rgba(var(--spice-rgb-shadow), 0.22));
 	pointer-events: none;
 }
 
 .lyrics-lyricsContainer-Provider {
 	backdrop-filter: blur(12px) saturate(1.1);
-	background: linear-gradient(0deg, rgba(var(--spice-rgb-shadow), 0.42), rgba(var(--spice-rgb-shadow), 0));
+	background: linear-gradient(0deg, rgba(var(--spice-rgb-shadow), 0.24), rgba(var(--spice-rgb-shadow), 0));
 	border-top: 1px solid rgba(var(--spice-rgb-text), 0.08);
 	bottom: 0;
 	color: var(--lyrics-color-inactive);
@@ -358,6 +495,46 @@ div.lyrics-tabBar-headerItemLink {
 .lyrics-tabBar-header button.switch {
 	margin-inline-end: 12px;
 	margin-inline-start: 0;
+}
+
+.lyrics-source-switcher {
+	display: flex;
+}
+
+.lyrics-source-switcher .optionsMenu-dropBox {
+	align-items: center;
+	background-color: rgba(0, 0, 0, 0.5);
+	border: 0;
+	border-radius: 4px;
+	color: #eee;
+	cursor: pointer;
+	display: flex;
+	font-size: 13px;
+	font-weight: 800;
+	gap: 4px;
+	height: 34px;
+	justify-content: center;
+	letter-spacing: 0;
+	margin: 0;
+	max-width: 112px;
+	padding: 0 8px;
+}
+
+.lyrics-source-switcher .optionsMenu-dropBox span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 歌词页自己已经有全屏背景，关闭 Spotify 滚动后给顶部栏加的黑色遮罩。 */
+.Root__main-view:has(.lyrics-lyricsContainer-LyricsContainer) .main-topBar-background,
+.Root__main-view:has(.lyrics-lyricsContainer-LyricsContainer) .main-topBar-overlay,
+.main-topBar-container:has(.lyrics-tabBar) .main-topBar-background,
+.main-topBar-container:has(.lyrics-tabBar) .main-topBar-overlay {
+	background: transparent !important;
+	background-color: transparent !important;
+	box-shadow: none !important;
+	opacity: 0 !important;
 }
 
 .lyrics-lyricsContainer-Karaoke-WordActive {
