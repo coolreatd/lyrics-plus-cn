@@ -351,7 +351,8 @@ class LyricsContainer extends react.Component {
 		}
 
 		let isCached = this.lyricsSaved(info.uri);
-		const isTrackChange = info.uri !== this.state.uri;
+		// 只有已经渲染过歌曲后 URI 再变化才算真实切歌；首次打开/重新打开当前页要按当前播放进度聚焦。
+		const isTrackChange = Boolean(this.state.uri) && info.uri !== this.state.uri;
 		const localLyrics = refresh ? null : this.getLocalLyrics(info.uri);
 		const localLyricsMatchesMode = localLyrics && (mode === -1 || Boolean(localLyrics[CONFIG.modes?.[mode]]));
 
@@ -374,15 +375,22 @@ class LyricsContainer extends react.Component {
 				tempState = { ...tempState, mode: CACHE[info.uri]?.mode };
 			}
 		} else {
-			this.setState({
-				...emptyState,
-				uri: info.uri,
-				isLoading: true,
-				isCached: false,
-				loadingHint: "正在从多个歌词源里挑一份更合适的歌词",
-				loadingMessage: `正在搜索《${info.title} - ${info.artist}》歌词`,
-				loadingTrackTitle: `${info.title} - ${info.artist}`,
-			}, () => this.resetLyricsScrollToTop());
+			this.setState(
+				{
+					...emptyState,
+					uri: info.uri,
+					isLoading: true,
+					isCached: false,
+					loadingHint: "正在从多个歌词源里挑一份更合适的歌词",
+					loadingMessage: `正在搜索《${info.title} - ${info.artist}》歌词`,
+					loadingTrackTitle: `${info.title} - ${info.artist}`,
+				},
+				() => {
+					if (isTrackChange) {
+						this.resetLyricsScrollToTop();
+					}
+				}
+			);
 
 			const resp = await this.tryServices(info, mode);
 			if (resp.provider) {
@@ -750,6 +758,19 @@ class LyricsContainer extends react.Component {
 		this.updateVisualOnConfigChange();
 		Utils.addQueueListener(this.onQueueChange);
 
+		this.lastHistoryPathname = Spicetify.Platform.History.location.pathname;
+		this.onHistoryChange = (location) => {
+			const wasLyricsPage = this.lastHistoryPathname === "/lyrics-plus";
+			const isLyricsPage = location.pathname === "/lyrics-plus";
+			this.lastHistoryPathname = location.pathname;
+			if (!isLyricsPage || wasLyricsPage) return;
+
+			// Spotify 可能复用 custom app 实例，重新进入页面时重建歌词页以恢复当前播放行聚焦。
+			this.reRenderLyricsPage = !this.reRenderLyricsPage;
+			this.forceUpdate();
+		};
+		this.removeHistoryListener = Spicetify.Platform.History.listen(this.onHistoryChange);
+
 		lyricContainerUpdate = () => {
 			this.reRenderLyricsPage = !this.reRenderLyricsPage;
 			this.updateVisualOnConfigChange();
@@ -808,6 +829,9 @@ class LyricsContainer extends react.Component {
 		Utils.removeQueueListener(this.onQueueChange);
 		this.configButton.deregister();
 		this.mousetrap.reset();
+		if (typeof this.removeHistoryListener === "function") {
+			this.removeHistoryListener();
+		}
 		window.removeEventListener("fad-request", lyricContainerUpdate);
 	}
 
