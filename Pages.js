@@ -356,6 +356,28 @@ function isInViewport(element) {
 	);
 }
 
+// 判断当前歌词是否仍位于真实歌词滚动视口内，不要求处于页面中点。
+function isInLyricsViewport(element) {
+	const lineRect = element.getBoundingClientRect();
+	let viewportTop = 0;
+	let viewportBottom = window.innerHeight || document.documentElement.clientHeight;
+	let target = element.parentElement;
+
+	while (target && target !== document.body.parentElement) {
+		const style = window.getComputedStyle(target);
+		const canScroll = /(auto|scroll|overlay)/.test(style.overflowY) && target.scrollHeight > target.clientHeight;
+		if (canScroll) {
+			const targetRect = target.getBoundingClientRect();
+			viewportTop = Math.max(viewportTop, targetRect.top);
+			viewportBottom = Math.min(viewportBottom, targetRect.bottom);
+			break;
+		}
+		target = target.parentElement;
+	}
+
+	return lineRect.bottom > viewportTop && lineRect.top < viewportBottom;
+}
+
 const SyncedExpandedLyricsPage = react.memo(({ trackUri, lyrics, provider, copyright, isKara, translationButton }) => {
 	const getPlayerPosition = () => Spicetify.Player.getProgress() + CONFIG.visual["global-delay"] + CONFIG.visual.delay;
 	const [position, setPosition] = useState(getPlayerPosition);
@@ -367,6 +389,9 @@ const SyncedExpandedLyricsPage = react.memo(({ trackUri, lyrics, provider, copyr
 	const lyricsTrackUriRef = useRef(trackUri);
 	const resetTopRef = useRef(false);
 	const [scrollAnchor, setScrollAnchor] = useState(0);
+	const [showSyncButton, setShowSyncButton] = useState(false);
+	const [syncButtonLeft, setSyncButtonLeft] = useState("50%");
+	const syncButtonFrameRef = useRef(null);
 
 	const resetPageScrollToTop = () => {
 		const resetScroll = () => {
@@ -485,6 +510,67 @@ const SyncedExpandedLyricsPage = react.memo(({ trackUri, lyrics, provider, copyr
 		}
 	}, [activeLineIndex, lyricsId, lyrics, scrollAnchor, trackUri]);
 
+	useEffect(() => {
+		// 用户滚动后持续检查当前歌词是否仍在歌词可视区域，避免每次滚动事件都触发 React 更新。
+		const updateSyncButton = () => {
+			if (syncButtonFrameRef.current) cancelAnimationFrame(syncButtonFrameRef.current);
+			syncButtonFrameRef.current = requestAnimationFrame(() => {
+				// 第 0 行是歌曲开头的前奏指示器，页面保持顶部属于正常状态，不应提示手动同步。
+				const shouldShow = Boolean(activeLineIndex > 0 && activeLineRef.current && !isInLyricsViewport(activeLineRef.current));
+				const pageRect = pageRef.current?.getBoundingClientRect();
+				const nextLeft = pageRect ? `${Math.round(pageRect.left + pageRect.width / 2)}px` : "50%";
+				setShowSyncButton((current) => (current === shouldShow ? current : shouldShow));
+				setSyncButtonLeft((current) => (current === nextLeft ? current : nextLeft));
+			});
+		};
+
+		updateSyncButton();
+		// Spotify 不同版本的滚动节点事件行为不同，低频检测用于保证拖动滚动条时也能更新按钮。
+		const syncButtonTimer = setInterval(updateSyncButton, 250);
+		window.addEventListener("scroll", updateSyncButton, true);
+		window.addEventListener("resize", updateSyncButton);
+		return () => {
+			clearInterval(syncButtonTimer);
+			window.removeEventListener("scroll", updateSyncButton, true);
+			window.removeEventListener("resize", updateSyncButton);
+			if (syncButtonFrameRef.current) cancelAnimationFrame(syncButtonFrameRef.current);
+		};
+	}, [activeLineIndex, lyricsId, trackUri]);
+
+	// 点击同步按钮后，将播放中的歌词行平滑移动到视口中央。
+	const syncToActiveLine = () => {
+		activeLineRef.current?.scrollIntoView({
+			behavior: "smooth",
+			block: "center",
+			inline: "nearest",
+		});
+	};
+
+	// 按钮必须挂载到页面顶层，避免 Spotify 的滚动/变换容器让 fixed 定位随歌词一起移动。
+	const syncButton =
+		showSyncButton &&
+		Spicetify.ReactDOM.createPortal(
+			react.createElement(
+				"button",
+				{
+					type: "button",
+					className: "lyrics-sync-button",
+					onClick: syncToActiveLine,
+					style: { left: syncButtonLeft },
+					"aria-label": "同步到当前歌词",
+				},
+				react.createElement(
+					"span",
+					{ className: "lyrics-sync-button__wave", "aria-hidden": true },
+					[9, 16, 24, 16, 9].map((height, index) =>
+						react.createElement("span", { key: index, style: { height: `${height}px` } })
+					)
+				),
+				react.createElement("span", { className: "lyrics-sync-button__label" }, "同步")
+			),
+			document.fullscreenElement || document.body
+		);
+
 	return react.createElement(
 		"div",
 		{
@@ -596,7 +682,8 @@ const SyncedExpandedLyricsPage = react.memo(({ trackUri, lyrics, provider, copyr
 			copyright,
 			action: translationButton,
 		}),
-		react.createElement(SearchBar, null)
+		react.createElement(SearchBar, null),
+		syncButton
 	);
 });
 
